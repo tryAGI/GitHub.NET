@@ -20,7 +20,7 @@ def bucket(name):
     return value % BUCKETS
 
 
-def partition(source):
+def partition(source, oracle):
     if MARKER in source:
         return source
     start = source.index("        private sealed class LazyEnumJsonConverterFactory")
@@ -33,6 +33,10 @@ def partition(source):
             or len(pairs) != create.count("return new ") or can.count("typeof(") != len(types)):
         raise ValueError("Unrecognized or inconsistent enum converter table")
 
+    # Test the original registration contract independently of the emitted buckets.
+    # AutoSDK also emits converter classes for types absent from this factory.
+    oracle.write_text("".join(f"{t.removeprefix('global::')} {cv.removeprefix('global::')}\n"
+                              for t, cv in pairs), encoding="utf-8")
     roots = re.compile(r"^    \[global::System.Text.Json.Serialization.JsonSerializable\(typeof\(([^)]+)\).*\]\n", re.M)
     counts = Counter(roots.findall(source))
     size = source.count("internal sealed partial class SourceGenerationContextChunk")
@@ -136,6 +140,6 @@ def partition(source):
 if __name__ == "__main__":
     path = Path(sys.argv[1]) / "tryAGI.GitHub.Core/Generated/tryAGI.GitHub.JsonSerializerContext.g.cs"
     original = path.read_text(encoding="utf-8-sig")
-    updated = partition(original)
+    updated = partition(original, Path(sys.argv[1]).parent / "original-enum-routes.txt")
     if original != updated:
         path.write_text(updated, encoding="utf-8")

@@ -117,10 +117,12 @@ for package in tryAGI.GitHub.Issues tryAGI.GitHub; do
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$package" Version="$version" />
+    <None Update="original-enum-routes.txt" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>
 EOF
   if [[ $package == tryAGI.GitHub.Issues ]]; then
+    cp "$scratch/original-enum-routes.txt" "$consumer/original-enum-routes.txt"
     cat > "$consumer/Program.cs" <<'EOF'
 using tryAGI.GitHub;
 using System.Text.Json;
@@ -143,21 +145,27 @@ var wire = JsonSerializer.Serialize<SecurityAdvisoryEcosystems?>(SecurityAdvisor
 if (wire != "\"go\"" || JsonSerializer.Deserialize<SecurityAdvisoryEcosystems>(wire, options) != SecurityAdvisoryEcosystems.Go ||
     JsonSerializer.Deserialize<SecurityAdvisoryEcosystems?>("null", options) is not null)
     throw new Exception("Enum wire format changed");
+var registrations = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "original-enum-routes.txt"))
+    .Select(line => line.Split(' ')).ToDictionary(pair => pair[0], pair => pair[1]);
 var count = 0;
 foreach (var type in core.GetTypes().Where(t => t.IsEnum && t.IsPublic))
 {
-    var converterName = $"tryAGI.GitHub.JsonConverters.{type.Name}";
-    if (core.GetType(converterName + "JsonConverter") is null) continue;
     foreach (var candidate in new[] { type, typeof(Nullable<>).MakeGenericType(type) })
     {
-        var expected = converterName + (candidate == type ? "" : "Nullable") + "JsonConverter";
+        var key = type.FullName + (candidate == type ? "" : "?");
+        if (!registrations.Remove(key, out var expected))
+        {
+            if (factory.CanConvert(candidate)) throw new Exception($"Unexpected registration for {candidate}");
+            continue;
+        }
         if (!factory.CanConvert(candidate) || factory.CreateConverter(candidate, options)?.GetType().FullName != expected ||
             SourceGenerationContext.TypeInfoResolver.GetTypeInfo(candidate, options)?.Type != candidate)
             throw new Exception($"Incorrect enum dispatch for {candidate}");
         count++;
     }
 }
-if (count == 0) throw new Exception("No enum registrations tested");
+if (count == 0 || registrations.Count != 0)
+    throw new Exception($"Incomplete enum coverage: {registrations.Count} untested registrations");
 Console.WriteLine($"Verified {count} enum registrations");
 var requestOptions = GitHubRequestOptions.CreateAuthenticated("test-token");
 Console.WriteLine($"{client.GetType().Name}: {requestOptions.Headers.Count}");
