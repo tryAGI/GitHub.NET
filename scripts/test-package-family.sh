@@ -32,6 +32,7 @@ issues="$packages_root/tryAGI.GitHub.Issues"
 test -f "$solution"
 test -f "$manifest"
 test -d "$issues"
+python3 "$repo_root/scripts/partition-core-json.py" "$packages_root"
 
 # Generated projects live outside src/libs, so carry the repository's package
 # identity, signing and resource metadata into their common MSBuild parent.
@@ -122,9 +123,44 @@ EOF
   if [[ $package == tryAGI.GitHub.Issues ]]; then
     cat > "$consumer/Program.cs" <<'EOF'
 using tryAGI.GitHub;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using var client = new IssuesClient();
-var options = GitHubRequestOptions.CreateAuthenticated("test-token");
-Console.WriteLine($"{client.GetType().Name}: {options.Headers.Count}");
+var core = typeof(SourceGenerationContext).Assembly;
+var options = new JsonSerializerOptions { TypeInfoResolver = SourceGenerationContext.TypeInfoResolver };
+SourceGenerationContext.AddConverters(options);
+var factory = options.Converters.OfType<JsonConverterFactory>()
+    .Single(c => c.GetType().Name == "LazyEnumJsonConverterFactory");
+var methods = factory.GetType().GetMethods(System.Reflection.BindingFlags.Public |
+    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly |
+    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance);
+var largest = methods.Max(m => m.GetMethodBody()?.GetILAsByteArray()?.Length ?? 0);
+if (largest is 0 or > 8192) throw new Exception($"Unexpected enum factory method size: {largest}");
+Console.WriteLine($"Largest enum factory method: {largest} IL bytes");
+if (factory.CanConvert(typeof(string)) || factory.CanConvert(typeof(DayOfWeek?)))
+    throw new Exception("Unexpected enum converter claim");
+var wire = JsonSerializer.Serialize<SecurityAdvisoryEcosystems?>(SecurityAdvisoryEcosystems.Go, options);
+if (wire != "\"go\"" || JsonSerializer.Deserialize<SecurityAdvisoryEcosystems>(wire, options) != SecurityAdvisoryEcosystems.Go ||
+    JsonSerializer.Deserialize<SecurityAdvisoryEcosystems?>("null", options) is not null)
+    throw new Exception("Enum wire format changed");
+var count = 0;
+foreach (var type in core.GetTypes().Where(t => t.IsEnum && t.IsPublic))
+{
+    var converterName = $"tryAGI.GitHub.JsonConverters.{type.Name}";
+    if (core.GetType(converterName + "JsonConverter") is null) continue;
+    foreach (var candidate in new[] { type, typeof(Nullable<>).MakeGenericType(type) })
+    {
+        var expected = converterName + (candidate == type ? "" : "Nullable") + "JsonConverter";
+        if (!factory.CanConvert(candidate) || factory.CreateConverter(candidate, options)?.GetType().FullName != expected ||
+            SourceGenerationContext.TypeInfoResolver.GetTypeInfo(candidate, options)?.Type != candidate)
+            throw new Exception($"Incorrect enum dispatch for {candidate}");
+        count++;
+    }
+}
+if (count == 0) throw new Exception("No enum registrations tested");
+Console.WriteLine($"Verified {count} enum registrations");
+var requestOptions = GitHubRequestOptions.CreateAuthenticated("test-token");
+Console.WriteLine($"{client.GetType().Name}: {requestOptions.Headers.Count}");
 EOF
   else
     cat > "$consumer/Program.cs" <<'EOF'
