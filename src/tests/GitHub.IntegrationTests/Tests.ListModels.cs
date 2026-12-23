@@ -1,9 +1,18 @@
-namespace OpenAI.IntegrationTests;
+using System.Text.Json;
+using tryAGI.GitHub;
+using tryAGI.GitHub.JsonConverters;
 
-public partial class Tests
+namespace GitHub.IntegrationTests;
+
+[TestClass]
+public sealed class ModelSerializationTests
 {
     [TestMethod]
-    public async Task ListModels()
+    public void SecurityAdvisoryEcosystems_PreservesWireName()
     {
+        var options = new JsonSerializerOptions { Converters = { new SecurityAdvisoryEcosystemsJsonConverter() } };
+        var wire = JsonSerializer.Serialize(SecurityAdvisoryEcosystems.Go, options);
+        Assert.AreEqual("\"go\"", wire);
+        Assert.AreEqual(SecurityAdvisoryEcosystems.Go, JsonSerializer.Deserialize<SecurityAdvisoryEcosystems>(wire, options));
     }
 }
